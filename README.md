@@ -168,6 +168,7 @@ Dono usi folder me bante hain jahan `clicker.py` hai.
 | Click bahut late ho raha | `--go-timeout 0` (default) rakho — click sirf "GO" dikhne par hota hai |
 | **Timer ke andar hi click ho jata hai** | Fix ho gaya — countdown digit (9,8,7) ab timer maana jata hai, GO nahi. `--debug` se `debug/` image bhejo agar phir bhi ho |
 | **Log me `no_strip` aata hai** | Ab background-color fallback hai; phir bhi aaye to `--manual` se region select karo |
+| **Kuch bhi samajh nahi aa raha** | `clicker.bat --doctor` chalao — `doctor_report.txt`, `doctor_annotated.png`, `doctor_slot_*.png` ban jayenge. Wahi bhejo |
 | **Random jagah par click ho raha** | Fix: multi mode me blind click ab **screen ke beech** nahi, sirf wahan jata hai jahan asli CAPTCHA tha. Saath hi page-text se bane fake CAPTCHA (chhote strip) filter ho jate hain. Phir bhi ho to log me `🎯 target: screen (x,y) -> click (a,b)` dekho — dono alag ho to `--calibrate` chalao (display scaling/DPI) |
 | **Click late ho raha (GO ke baad)** | Fix: slot ka OCR ab rate-limited hai (max ~3/sec) aur multi loop 0.04s par chalta hai — isliye 10 CAPTCHA par bhi GO turant pakda jata hai. Aur tez chahiye to `--interval 0.02` |
 | **Kisi doosri window par click ho raha** | Multi mode me har CAPTCHA apna `[#n]` tag dikhata hai — dekho kaunsa click ho raha hai. Sirf ek chahiye to `--single` |
@@ -176,6 +177,21 @@ Dono usi folder me bante hain jahan `clicker.py` hai.
 | **`no_target` aata tha** | Fix ho gaya — clue shape na mile to bhi 3 me se random box click hota hai |
 | Click galat jagah | display scaling ho sakti hai — tool auto-detect karta hai, log me "Display scaling detect hui" dikhega |
 | "Go" na pehchane | "Go" button ka screenshot bhejo — blue-blob fallback tune karenge |
+
+### 🩺 `--doctor` — ek command me poori report (sabse pehle yahi chalao)
+
+```bash
+python clicker.py --doctor
+```
+(kuch click nahi karta, sirf dekhta hai) — banata hai:
+
+| File | Kya hota hai |
+|---|---|
+| `doctor_report.txt` | screen size, DPI mode, scale, Tesseract, mouse mapping test (asked vs got), OCR words, laal labels, kaunse CAPTCHA mile (strip/cells), slot ka state `blobs/size/holes`, frame timing |
+| `doctor_annotated.png` | screen par jo detect hua — strip (laal), cells (hare), **slot** (magenta) — dikhta hai tool kaha dekh raha hai |
+| `doctor_slot_*.png` | timer/GO wali jagah ke crops (state badalne par) — `..._go.png` = GO ka asli shape |
+
+Ye 2-3 files bhej do to exact pata chal jata hai problem kaha hai.
 
 ### Debug file (agar phir bhi na chale)
 Kuch detect na ho to tool khud ek annotated screenshot bachata hai: **`clicker_dump_fail.png`**

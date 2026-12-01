@@ -2388,6 +2388,152 @@ def selftest():
 
 
 # ==================== MAIN ====================
+def doctor(screen, seconds=10.0):
+    """
+    SELF-DIAGNOSIS: kuch click nahi karta — sirf batata hai ki tool ko kya dikh raha hai.
+    Iske files bhej do to exact pata chal jata hai:
+        doctor_report.txt      — poori report (screen, DPI, OCR, slot, timing)
+        doctor_annotated.png   — screen par kya detect hua (strip/cells/slot boxes)
+        doctor_slot_*.png      — timer/GO wali jagah ke crops (state badalne par)
+    """
+    rep = []
+
+    def say(msg=''):
+        print(msg)
+        rep.append(re.sub(r'\x1b\[[0-9;]*m', '', str(msg)))
+
+    say('=' * 64)
+    say('DOCTOR — self diagnosis (koi click nahi hoga)')
+    say('=' * 64)
+    say(f"time        : {time.strftime('%Y-%m-%d %H:%M:%S')}")
+    try:
+        say(f"OS          : {platform.platform()}  python {platform.python_version()}")
+    except Exception:
+        pass
+    say(f"DPI mode    : {getattr(screen, 'dpi_mode', '?')}")
+    say(f"screen size : {getattr(screen, 'phys_w', 0)}x{getattr(screen, 'phys_h', 0)} "
+        f"(pyautogui {getattr(screen, 'logi_w', 0)}x{getattr(screen, 'logi_h', 0)})")
+    say(f"scale       : {getattr(screen, 'scale', 1.0):.2f}x")
+    try:
+        say(f"tesseract   : {find_tesseract() or 'MISSING'}")
+    except Exception:
+        pass
+
+    # ---- mouse mapping test (clicks nahi, sirf move) ----
+    try:
+        import pyautogui as _pg
+        sw, sh = _pg.size()
+        start = _pg.position()
+        for tx, ty in ((sw // 2, sh // 2), (sw // 4, sh // 4), (3 * sw // 4, 3 * sh // 4)):
+            _pg.moveTo(tx, ty, duration=0.05)
+            time.sleep(0.05)
+            gx, gy = _pg.position()
+            say(f"mouse test  : asked ({tx},{ty}) -> got ({gx},{gy}) diff=({gx - tx},{gy - ty})")
+        _pg.moveTo(start[0], start[1], duration=0.05)
+    except Exception as e:
+        say(f"mouse test  : FAILED ({e})")
+
+    # ---- kuch second screen dekho ----
+    end = time.time() + max(2.0, float(seconds))
+    trackers = []
+    seen = None
+    saved = 0
+    times = []
+    annot = None
+    while time.time() < end:
+        t0 = time.time()
+        try:
+            frame = screen.grab()
+            arr = _as_arr(frame)
+            gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+            if not trackers:
+                words = locate_words(frame)
+                reds = _red_click_words(arr)
+                found = find_captchas(gray, arr, words)
+                say(f"\nframe: OCR-words={len(words)}  laal-label={len(reds)}  "
+                    f"CAPTCHA={len(found)}")
+                nclick = sum(1 for w in words if 'click' in _clean(w.get('text', '')))
+                say(f"       'click' words={nclick}")
+                for f in found:
+                    say(f"  CAPTCHA strip={tuple(int(v) for v in f['strip'])} "
+                        f"cells={len(f['cells'])} target_idx={f['target_idx']} "
+                        f"score={f['score']}")
+                    trackers.append(f)
+                if found:
+                    annot = arr.copy()
+                    for f in found:
+                        x1, y1, x2, y2 = [int(v) for v in f['strip']]
+                        cv2.rectangle(annot, (x1, y1), (x2, y2), (0, 0, 255), 2)
+                        for c in f['cells']:
+                            cv2.rectangle(annot, (int(c[0]), int(c[1])),
+                                          (int(c[2]), int(c[3])), (0, 160, 0), 1)
+                        h = max(10, y2 - y1)
+                        sx0 = x2 - 2
+                        sx1 = min(annot.shape[1], x2 + int(2.4 * h))
+                        sy0 = max(0, y1 - int(0.15 * h))
+                        sy1 = min(annot.shape[0], y2 + int(0.15 * h))
+                        cv2.rectangle(annot, (sx0, sy0), (sx1, sy1), (255, 0, 255), 2)
+                        cv2.putText(annot, 'slot', (sx0 + 2, max(10, sy0 + 14)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 1,
+                                    cv2.LINE_AA)
+            for f in trackers:
+                d = {}
+                try:
+                    st, txt = go_state(arr, (f['strip'][2], f['strip'][1],
+                                             f['strip'][2], f['strip'][3]),
+                                       detail=d)
+                except Exception as e:
+                    st, txt = f'ERR {e}', ''
+                key = (st, d.get('blobs'), d.get('size'), d.get('holes'))
+                say(f"  slot: state={st} blobs={d.get('blobs')} {d.get('size')} "
+                    f"holes={d.get('holes')} mode={d.get('mode')} ocr='{txt}'")
+                if key != seen:
+                    seen = key
+                    sl = d.get('slot')
+                    if sl:
+                        saved += 1
+                        try:
+                            Image.fromarray(arr[sl[1]:sl[3], sl[0]:sl[2]]).save(
+                                f"doctor_slot_{saved}_{_clean(st) or 'x'}.png")
+                        except Exception:
+                            pass
+            times.append(time.time() - t0)
+        except Exception as e:
+            say(f"  frame error: {e}")
+        time.sleep(0.15)
+
+    if times:
+        say(f"\nframe time  : avg {sum(times) / len(times) * 1000:.0f} ms, "
+            f"max {max(times) * 1000:.0f} ms  ({len(times)} frames)")
+    say(f"slot crops  : {saved} files (doctor_slot_*.png)")
+
+    if annot is not None:
+        try:
+            cv2.polylines(annot, [], True, (0, 0, 0))       # noop
+        except Exception:
+            pass
+        try:
+            Image.fromarray(annot).save('doctor_annotated.png')
+            say('saved       : doctor_annotated.png')
+        except Exception:
+            pass
+    else:
+        say('NOTE        : ek bhi CAPTCHA detect nahi hua — doctor_screen.png bhejo')
+        try:
+            frame = screen.grab()
+            frame.save('doctor_screen.png')
+            say('saved       : doctor_screen.png')
+        except Exception:
+            pass
+
+    try:
+        with open('doctor_report.txt', 'w', encoding='utf-8') as fh:
+            fh.write('\n'.join(rep) + '\n')
+        print(f"\n{C.GREEN}📄 doctor_report.txt + doctor_*.png bach gaye — yahi bhejo{C.RESET}")
+    except Exception as e:
+        print('report save fail:', e)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Surf-Bash CAPTCHA clicker (shape matching)")
     ap.add_argument('--region', help='x,y,w,h (logical coords)')
@@ -2418,6 +2564,10 @@ def main():
     ap.add_argument('--click-test', action='store_true',
                     help='clicks kaam kar rahe hain ya nahi — safe test')
     ap.add_argument('--interval', type=float, default=CONFIG['scan_interval'])
+    ap.add_argument('--doctor', action='store_true',
+                    help='self-diagnosis: kya detect ho raha hai (kuch click nahi), report banao')
+    ap.add_argument('--doctor-seconds', type=float, default=10.0,
+                    help='doctor kitne second screen dekhe (default 10)')
     ap.add_argument('--no-pause', action='store_true')
     args = ap.parse_args()
 
@@ -2446,6 +2596,10 @@ def main():
         print("=" * 56)
 
         screen = Screen()
+
+        if args.doctor:
+            doctor(screen, args.doctor_seconds)
+            return
 
         if args.calibrate:
             calibrate(screen)
