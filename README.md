@@ -82,6 +82,15 @@ aur shapes **patli colored lines** (blue/green/red) se bante hain.
   page ka decoration) ho to **bada** word jeetta hai (pehle chhota jeet jata tha aur clue cell
   galat pakda jata tha). Aur teeno click path par final check: jis cell me `Click` label hai
   wo kabhi click nahi hota
+- ⚡ **GO par turant click (~30-40 ms)** — answer **countdown ke dauraan hi** nikal ke cache hota
+  hai (har 0.8 s refresh). GO dikhte hi sirf click hota hai, us waqt koi shape-matching nahi
+  (pehle GO par 12 ms analyse + 175 ms ka click delay lagta tha). `click_delay` 0.12s -> 0.02s,
+  mouse move instant
+- 🖱️ **Click verify** — click se pehle mouse sach me wahan pahuncha ya nahi check hota hai;
+  DPI/scaling galat ho to log me `⚠️ mouse ... par nahi pahuncha (off XXpx)` aata hai
+- 🔒 **Double-click lock** — ek CAPTCHA par click ke baad **3 second** tak dobara click nahi.
+  (Detection me 1-2 px jitter se fingerprint badal jata tha aur tool use "naya CAPTCHA" samajh ke
+  baar-baar click kar deta tha — ye bug fix ho gaya, fingerprint ab global coords par banta hai)
 - ⏱️ **Timer slot padhta hai** — jahan bada blue **"9"** (countdown) dikhta hai, wahi
   jagah baad me **"GO"** ban jati hai. Tool digit aur "GO" me farq karta hai:
   digit = ruk jao, **"GO" = turant click**. Apna koi 11s timer nahi lagaya jata

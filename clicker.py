@@ -68,7 +68,7 @@ if os.name == 'nt':
 
 CONFIG = {
     "scan_interval": 0.3,
-    "click_delay": 0.12,
+    "click_delay": 0.02,        # click se pehle chhota gap (pehle 0.12s)
     "min_confidence": 0.22,     # isse kam = "pata nahi" (log me warning)
     "min_wait": 0.0,            # 0 = apna koi timer nahi — "GO" dikhne par click
                                 # (site ka countdown slot_state() se padha jata hai)
@@ -1058,7 +1058,13 @@ def analyse(frame_rgb, region=None, words=None, go_required=True,
         'margin': margin, 'strong_match': strong, 'target_missing': target_missing,
         'slot_state': slot_st, 'slot_text': slot_txt,
         'slot_debug': slot_debug,
-        'fp': strip_fingerprint(frame_rgb, strip),
+        # ⚠️ fingerprint GLOBAL coords par (pehle local strip + poori frame mix ho raha
+        # tha -> har frame me fp badal jata tha, tool use "naya CAPTCHA" samajh ke
+        # baar-baar click kar deta tha)
+        'fp': strip_fingerprint(
+            frame_rgb,
+            (strip[0] + region[0], strip[1] + region[1],
+             strip[2] + region[0], strip[3] + region[1]) if region else strip),
         'status': 'ok' if (go_here or not go_required) else 'wait_go',
         'cells': cells, 'strip': strip, 'target_idx': target_idx,
         'box_idx': box_idx, 'box_rel': [i - target_idx for i in box_idx],
@@ -1723,16 +1729,26 @@ def click_xy(screen, px, py, clicks=None):
     if lx < 0 or ly < 0 or (lim_w and lx >= lim_w) or (lim_h and ly >= lim_h):
         log(f"{C.RED}❌ click point screen ke bahar ({lx:.0f},{ly:.0f}) — skip{C.RESET}")
         return False
-    pyautogui.moveTo(lx, ly, duration=0.05)
+    pyautogui.moveTo(lx, ly, duration=0.0)      # turant (pehle 0.05s)
     time.sleep(CONFIG['click_delay'])
     n = CONFIG.get('clicks', 1) if clicks is None else clicks
     n = max(1, min(3, int(n)))
     for i in range(n):
         pyautogui.mouseDown()
-        time.sleep(0.05)
+        time.sleep(0.02)                     # pehle 0.05
         pyautogui.mouseUp()
         if i + 1 < n:
-            time.sleep(0.08)
+            time.sleep(0.05)                 # pehle 0.08
+    # mouse sach me wahin gaya? (DPI/scaling galat ho to yahan pakda jayega)
+    _off = None
+    try:
+        _gx, _gy = pyautogui.position()
+        _off = max(abs(_gx - lx), abs(_gy - ly))
+    except Exception:
+        pass
+    if _off is not None and _off > 6:
+        log(f"{C.YELLOW}⚠️  mouse ({int(lx)},{int(ly)}) par nahi pahuncha "
+            f"(off {_off:.0f}px) — display scaling check karo{C.RESET}")
     log(f"{C.GREEN}🖱️  CLICK ({int(lx)}, {int(ly)}){C.RESET}")
     return True
 
@@ -2282,10 +2298,56 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
                                     'clicker_slot_last.png')
                             except Exception:
                                 pass
+                    # 🔥 PRE-COMPUTE: timer chalte waqt hi answer nikal lo, taaki GO
+                    # dikhne par sirf click karna pade (analyse 12ms + sab kuch
+                    # pehle se ready). Har 0.8s me refresh.
+                    if (now - tr.get('pre_ts', 0.0)) > 0.8:
+                        tr['pre_ts'] = now
+                        try:
+                            _r = analyse(arr, region=reg, click_word=cw_local,
+                                         check_go=False, go_required=False)
+                            if _r.get('status') == 'ok':
+                                _p, _why, _sc = choose_box(_r)
+                                if (_p is not None
+                                        and not cell_has_word(_r['cells'][_p],
+                                                              _r.get('click'))):
+                                    _c = _r['cells'][_p]
+                                    tr['pre'] = {
+                                        'x': (_c[0] + _c[2]) / 2.0 + reg[0],
+                                        'y': (_c[1] + _c[3]) / 2.0 + reg[1],
+                                        'why': _why, 'sc': _sc,
+                                        'fp': _r.get('fp')}
+                                else:
+                                    tr['pre'] = None
+                        except Exception:
+                            pass
                     alive.append(tr)
                     continue
 
-                # ⚡ 2) GO aa gaya -> ab poora analysis (shape match) sirf isi ka
+                # ⚡ 2) GO aa gaya
+                _pre = tr.get('pre')
+                if _pre and (now - tr.get('pre_ts', 0.0)) < 2.0:
+                    # answer pehle se taiyar hai -> seedha click (analyse skip)
+                    if (now - tr.get('last_click', 0.0)) < 3.0:
+                        alive.append(tr)
+                        continue          # abhi isi CAPTCHA par click hua hai
+                    if tr.get('clicked_fp') is not None and _pre.get('fp') is not None \
+                            and fp_diff(tr['clicked_fp'], _pre['fp']) < 4.0:
+                        alive.append(tr)
+                        continue          # ye CAPTCHA already click ho chuka
+                    log_t(i, f"{C.GREEN}🟢 GO → [{_pre['why']}] {_pre['sc']:.2f} "
+                             f"(ready){C.RESET}")
+                    if not dry_run:
+                        click_xy(screen, _pre['x'], _pre['y'])
+                    tr['last_click'] = last_click = now
+                    tr['clicked_fp'] = _pre.get('fp')
+                    tr['attempts'] = tr.get('attempts', 0) + 1
+                    tr['pre'] = None
+                    blind_count = 0
+                    last_none = now
+                    alive.append(tr)
+                    continue
+
                 res = analyse(arr, region=reg, click_word=cw_local,
                               check_go=False, go_required=False)
                 if res['status'] in BAD_STATES:
@@ -2303,13 +2365,16 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
 
                 # click register hua? — wahi CAPTCHA rehta hai to dobara click nahi
                 if tr['clicked_fp'] is not None:
+                    # ⚠️ pehle TIME lock: detection me 1-2 px jitter se fingerprint
+                    # badal jata tha aur tool use "naya CAPTCHA" samajh ke dobara
+                    # click kar deta tha. 3s tak usi CAPTCHA par dubara click nahi.
+                    if (now - tr['last_click']) < 3.0:
+                        continue
                     if fp_diff(tr['clicked_fp'], res.get('fp')) > 4.0:
                         tr['clicked_fp'] = None     # naya CAPTCHA aa gaya
                         tr['attempts'] = 0
                     elif tr['attempts'] >= 2:
                         continue                    # 2 try ho gaye — chup raho
-                    elif (now - tr['last_click']) < 3.0:
-                        continue                    # abhi click kiya hai
 
                 if res['status'] != 'ok':
                     alive.append(tr)
