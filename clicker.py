@@ -578,11 +578,13 @@ def _fallback_cells(gray, click_w, thr):
     return [], None
 
 
-def detect_strip(gray, click_w, arr=None):
+def detect_strip(gray, click_w, arr=None, fast=False):
     """
     'Click' word ke aas-paas CAPTCHA strip dhoondho.
     Adaptive: kai thresholds + Otsu try hote hain (light/antialiased borders
     par bhi kaam kare), sab fail ho to graph-paper fallback.
+    fast=True -> sirf pehle 2 threshold, fallback skip (page ke text candidates
+    par 350 ms barbaad nahi hota; asli CAPTCHA pehle hi threshold me mil jata hai).
     """
     global STRIP_FAIL
     th = max(9, int(click_w['h']))
@@ -604,6 +606,9 @@ def detect_strip(gray, click_w, arr=None):
         if t not in levels:
             levels.append(t)
 
+    if fast:
+        levels = levels[:2]
+
     best = None
     for thr in levels:
         cells, strip = _strip_with_threshold(gray, click_w, thr)
@@ -619,6 +624,10 @@ def detect_strip(gray, click_w, arr=None):
     if best is not None:
         STRIP_FAIL = f'thr={best[3]}'
         return best[1], best[2]
+
+    if fast:
+        STRIP_FAIL = 'fast-scan: dividers nahi mile'
+        return [], None
 
     # last resort
     for thr in levels[:3]:
@@ -1979,6 +1988,11 @@ def save_layout_cache(layout, screen=None):
 
 
 # ==================== MULTI CAPTCHA (5-6 browser ek saath) ====================
+_SCAN_CHUNK = 8        # ek scan me itne candidates (baaki agle scan me)
+_SCAN_I = [0]          # rotating index
+_FULL_SCAN_AT = [0.0]  # aakhri poora (dheema) scan kab hua
+
+
 def _overlap(a, b):
     """Do boxes kitna overlap karte hain (0..1)."""
     x1 = max(a[0], b[0]); y1 = max(a[1], b[1])
@@ -2027,15 +2041,15 @@ def find_captchas(gray, arr, words):
             pale = 0.0
         return pale + (0.5 if w['h'] >= 14 else 0.0)
 
-    def _scan(cand_list, budget=None):
+    def _scan(cand_list, budget=None, fast=False):
         t_end = None if budget is None else time.time() + budget
         out = []
         for c in cand_list:
             # asli CAPTCHA 2ms me mil jata hai; page text 120ms khaata hai ->
             # budget ke baad ruk jao warna GO late pad jata hai
-            if t_end is not None and out and time.time() > t_end:
+            if t_end is not None and time.time() > t_end:
                 break
-            cells, strip = detect_strip(gray, c, arr=arr)
+            cells, strip = detect_strip(gray, c, arr=arr, fast=fast)
             if not cells or not (2 <= len(cells) <= 8):
                 continue
             ti = next((i for i, cc in enumerate(cells) if cell_has_word(cc, c)), None)
@@ -2080,7 +2094,23 @@ def find_captchas(gray, arr, words):
         cands = sorted(cands, key=lambda w: -_band_score(w))
     except Exception:
         pass
-    out = _scan(cands, budget=0.25)
+
+    # ek call me saare candidates scan karna mehnga hai (page ke text par 120-350 ms
+    # barbaad hote hain) -> CHUNK me scan karo, har call thodi der me aage badhti hai
+    n_all = len(cands)
+    if n_all <= _SCAN_CHUNK:
+        # chhota screen: pehle fast + budget, kuch na mile to (10s me ek baar) poora scan
+        out = _scan(cands, budget=0.40, fast=True)
+        if not out and (time.time() - _FULL_SCAN_AT[0]) > 10.0:
+            _FULL_SCAN_AT[0] = time.time()
+            out = _scan(cands, budget=None, fast=False)
+    else:
+        # bada screen: har call me agle _SCAN_CHUNK candidates (rotating), fast mode.
+        # Isse ek call kabhi lambi nahi hoti (GO late nahi padta) aur kuch hi call me
+        # poora screen cover ho jata hai.
+        i0 = _SCAN_I[0] % n_all
+        _SCAN_I[0] = (i0 + _SCAN_CHUNK) % n_all
+        out = _scan(cands[i0:] + cands[:i0], budget=0.30, fast=True)
     if not out and weak:
         # laal page-text se bhi kuch na bana -> ab soshe candidates try karo
         out = _scan(weak, budget=0.25)
@@ -2136,8 +2166,8 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
             now = time.time()
 
             # ---- naye CAPTCHA dhoondho (OCR sirf zaroorat par) ----
-            if (words is None or (now - last_detect) > 15.0
-                    or (not trackers and (now - last_detect) > 0.8)):
+            _gap = 0.8 if not trackers else (3.0 if len(trackers) < 3 else 8.0)
+            if (words is None or (now - last_detect) > _gap):
                 words = locate_words(frame)
                 found = find_captchas(gray, arr, words)
                 last_detect = now
@@ -2780,7 +2810,12 @@ def check_image(path):
         words = locate_words(Image.fromarray(arr))
     except Exception:
         words = []
-    found = find_captchas(gray, arr, words)
+    # screen par bahut candidates ho sakte hain -> kai scan chalao (chunked rotation)
+    seen = {}
+    for _ in range(6):
+        for f in find_captchas(gray, arr, words):
+            seen[(f['strip'][0] // 24, f['strip'][1] // 24)] = f
+    found = list(seen.values())
     print(f"\n{C.BOLD}🖼️  {os.path.basename(path)}  ({arr.shape[1]}x{arr.shape[0]}){C.RESET}")
     print(f"   OCR words: {len(words)}   CAPTCHA mile: {len(found)}")
     if not found:
