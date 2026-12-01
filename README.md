@@ -74,6 +74,14 @@ aur shapes **patli colored lines** (blue/green/red) se bante hain.
   **har zoom par 6/6 aur 8/8 CAPTCHA** detect, matching sahi (sirf 130% par ek window me
   box index ek se shift hota hai)
   Test: 12 labelled screenshots par **12/12 sahi box**, matching ~11-15 ms per CAPTCHA
+- 🚫 **False CAPTCHA / galat tracker guard** — log me kuch trackers ka slot browser ka
+  `InPrivate` text padh rahe the. Ab: (a) strip ki height aur `Click` label ka ratio 1.8-12
+  ke bahar ho to candidate reject, (b) clue cell me asli glyph (bold ink) na ho to reject,
+  (c) slot me `inprivate`/`earned` jaisa **lamba page word** aaye to wo tracker hata diya jata hai
+- 🛡️ **Clue cell par click kabhi nahi** — ek hi strip par do laal word (asli `Click` +
+  page ka decoration) ho to **bada** word jeetta hai (pehle chhota jeet jata tha aur clue cell
+  galat pakda jata tha). Aur teeno click path par final check: jis cell me `Click` label hai
+  wo kabhi click nahi hota
 - ⏱️ **Timer slot padhta hai** — jahan bada blue **"9"** (countdown) dikhta hai, wahi
   jagah baad me **"GO"** ban jati hai. Tool digit aur "GO" me farq karta hai:
   digit = ruk jao, **"GO" = turant click**. Apna koi 11s timer nahi lagaya jata

@@ -1929,6 +1929,10 @@ def solve_now(screen, region, once=True, dry_run=False, debug=False):
     if pick_idx is None or pick_idx == res.get('target_idx'):
         log(f"{C.RED}❌ koi box choose nahi hua{C.RESET}")
         return False
+    # 🛡️ clue cell par click kabhi nahi
+    if cell_has_word(res['cells'][pick_idx], res.get('click')):
+        log(f"{C.RED}❌ chuna hua cell clue cell hai — click skip{C.RESET}")
+        return False
     box_no = res['box_idx'].index(pick_idx) + 1
     tag = 'match' if reason == 'match' else 'RANDOM — clue match nahi mila'
     if dry_run:
@@ -1993,6 +1997,13 @@ _SCAN_I = [0]          # rotating index
 _FULL_SCAN_AT = [0.0]  # aakhri poora (dheema) scan kab hua
 
 
+def _label_rank(w):
+    """Asli 'Click' label bada hota hai; page ke chhote laal decoration se alag."""
+    if not w:
+        return (0, 0)
+    return (1 if w.get('h', 0) >= 14 else 0, float(w.get('w', 0) * w.get('h', 0)))
+
+
 def _overlap(a, b):
     """Do boxes kitna overlap karte hain (0..1)."""
     x1 = max(a[0], b[0]); y1 = max(a[1], b[1])
@@ -2055,13 +2066,39 @@ def find_captchas(gray, arr, words):
             ti = next((i for i, cc in enumerate(cells) if cell_has_word(cc, c)), None)
             if ti is None:
                 continue
-            # duplicate strip (ek hi CAPTCHA ke 2 'click' words) -> skip
-            if any(_overlap(strip, o['strip']) > 0.55 for o in out):
-                continue
+            # duplicate strip (ek hi CAPTCHA ke 2 laal words): chhota decoration nahi,
+            # BADA word asli 'Click' label hota hai — usi ko rakho. (Warna clue cell
+            # galat cell maan liya jata tha aur us par click chala jata tha.)
+            dup = next((o for o in out if _overlap(strip, o['strip']) > 0.55), None)
+            if dup is not None:
+                if _label_rank(c) <= _label_rank(dup['click']):
+                    continue
+                out.remove(dup)
             # asli CAPTCHA strip itni chhoti nahi hoti (page text se bane
             # "CAPTCHA" yahin ruk jate hain -> random jagah click nahi)
             if (strip[3] - strip[1]) < 30 or (strip[2] - strip[0]) < 120:
                 continue
+
+            # ⚠️ FALSE TRACKER GUARD (user ke log me slot 'InPrivate' padh raha tha):
+            # bogus strip aksar browser chrome / page area par banti hai. Asli CAPTCHA
+            # me strip ki height 'Click' label ke ~2.5-9 guna hoti hai.
+            _sh = float(strip[3] - strip[1])
+            _lh = max(9.0, float(c['h']))
+            if not (1.8 <= _sh / _lh <= 12.0):
+                continue
+            # clue cell me asli glyph (bold ink) hona chahiye — khali/UI cell reject
+            if arr is not None:
+                try:
+                    _tc = cells[ti]
+                    if (_tc[3] - _tc[1]) >= 12 and (_tc[2] - _tc[0]) >= 12:
+                        _tcrop = arr[_tc[1]:_tc[3], _tc[0]:_tc[2]]
+                        _blank = [(c['x'] - _tc[0] - 4, c['y'] - _tc[1] - 4,
+                                   c['x'] + c['w'] - _tc[0] + 4,
+                                   c['y'] + c['h'] - _tc[1] + 4)]
+                        if glyph_extract(_tcrop, blank_boxes=_blank) is None:
+                            continue
+                except Exception:
+                    pass
 
             # ---- score: kaunsa CAPTCHA sabse "pakka" lagta hai ----
             score = 0
@@ -2211,6 +2248,24 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
                 st, _txt = go_state(arr, (tr['strip'][2], tr['strip'][1],
                                           tr['strip'][2], tr['strip'][3]),
                                     detail=_dbg)
+                # ⚠️ slot me page/browser ka text (jaise 'inprivate', 'earned') aaye to
+                # ye asli CAPTCHA nahi hai — us tracker ko hata do (warna GO kabhi nahi
+                # dikhega aur galat jagah click ka risk rehta hai)
+                _bad = ''
+                for _w in (_txt or '').split():
+                    _w = _clean(_w)
+                    if len(_w) >= 4 and _w.isalpha() and not _w.startswith('go'):
+                        _bad = _w
+                        break
+                if _bad and st != 'go':
+                    tr['fails'] = tr.get('fails', 0) + 1
+                    if tr['fails'] <= 2:
+                        log_t(i, f"{C.YELLOW}⚠️ slot me page ka text '{_bad}' — "
+                                 f"CAPTCHA nahi lagta, tracker hata rahe hain{C.RESET}")
+                        alive.append(tr)
+                    else:
+                        log_t(i, f"{C.YELLOW}🗑️ false CAPTCHA list se hata diya{C.RESET}")
+                    continue
                 if st != 'go':
                     _key = (st, _dbg.get('blobs'), _dbg.get('size'),
                             _dbg.get('holes'), _txt)
@@ -2265,6 +2320,12 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
                     continue        # ye CAPTCHA already click ho chuka hai
                 pick, reason, sc = choose_box(res)
                 if pick is None or pick == res.get('target_idx'):
+                    continue
+                # 🛡️ clue cell par click KABHI nahi (layout galat detect hua ho to bhi):
+                # jis cell me laal 'Click' label hai, wo answer-box nahi ho sakta.
+                if cell_has_word(res['cells'][pick], res.get('click')):
+                    log_t(i, f"{C.YELLOW}⚠️ chuna hua cell clue cell hai — click skip"
+                             f"{C.RESET}")
                     continue
                 box_no = res['box_idx'].index(pick) + 1
                 tag = 'match' if reason == 'match' else 'RANDOM'
@@ -2564,6 +2625,12 @@ def run_auto(screen, region, dry_run=False, debug=False, go_required=True):
 
             # ---- 'Go' dikha (timer khatam): TURANT click ----
             pick_idx, reason, best_score = choose_box(res)
+            if (pick_idx is not None
+                    and cell_has_word(res['cells'][pick_idx], res.get('click'))):
+                # 🛡️ clue cell par click kabhi nahi
+                log(f"{C.YELLOW}⚠️ chuna hua cell clue cell hai — click skip{C.RESET}")
+                last_state = ''
+                continue
             if pick_idx is None or pick_idx == res.get('target_idx'):
                 time.sleep(CONFIG['scan_interval'])
                 continue
