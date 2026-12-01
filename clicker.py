@@ -15,10 +15,11 @@ Ab do tarah ke layout chalta hai:
 
 Kaam:
    1. clue cell se glyph nikalo (laal "Click" text blank karke)
-   2. box 1..3 me sabse bada doodle nikalo aur usko chamfer-distance se match karo
+   2. box 1..3 me sabse bada doodle nikalo (dotted/dashed glyph ke dots pehle jode
+      jate hain) aur usko chamfer-distance se match karo
       (+ hole-count: @, d, $ jaise round glyph alag pehchane jayein)
-   3. clear match -> wahi box  |  dhundhla -> SABSE ZYADA score wala box
-      (random box kabhi nahi — galat jagah click nahi)
+   3. clear match -> wahi box  |  match na mile -> pehle 3 box me se RANDOM ek
+      (screen par random jagah kabhi nahi — sirf CAPTCHA ke andar)
    4. timer ke dauraan sirf search; "GO" dikhte hi USI FRAME me click
 
 Ye version asli Surf Bash CAPTCHA ke liye bana hai jisme:
@@ -73,7 +74,7 @@ CONFIG = {
                                 # (site ka countdown slot_state() se padha jata hai)
     "min_match": 0.32,          # best score isse kam -> match kamzor (best box hi click hoga)
     "glyph_weight": 0.65,       # naya clue-glyph (chamfer) score ka weight
-    "min_margin": 0.04,         # best - 2nd best isse kam -> dhundhla -> best guess
+    "min_margin": 0.01,         # best - 2nd best isse kam -> dhundhla -> random box
     "clicks": 1,                # ek cell par kitne clicks
     "go_timeout": 0.0,          # 0 = sirf 'Go' dikhne par click (timer ke baad)
     "blind_click": True,        # CAPTCHA detect na ho to seedha click (GO ka intezaar nahi)
@@ -882,8 +883,14 @@ def _red_click_words(arr, max_words=24):
     # CAPTCHA ka 'Click' label akela hota hai -> use pehle rakho
     for d in out:
         cy = d['y'] + d['h'] / 2.0
+        # ⚠️ sirf PAAS wala laal word hi "same line" maana jata hai. 2-3 window ek
+        # row me hon to unke 'Click' labels bhi ek hi line par aate hain — unhe
+        # page-text samajh ke phenkna galat tha (isi se 6 CAPTCHA me se 3 hi milte the).
+        near_x = 4.0 * max(d['h'], 1.0)
         same = sum(1 for o in out if o is not d
-                   and abs((o['y'] + o['h'] / 2.0) - cy) <= 0.7 * max(d['h'], o['h']))
+                   and abs((o['y'] + o['h'] / 2.0) - cy) <= 0.7 * max(d['h'], o['h'])
+                   and (abs(o['x'] - (d['x'] + d['w'])) <= near_x
+                        or abs(d['x'] - (o['x'] + o['w'])) <= near_x))
         d['solo'] = same == 0
     out.sort(key=lambda d: (not d['solo'], d['y']))
     return out[:max_words]
@@ -1173,14 +1180,50 @@ def glyph_extract(cell_rgb, blank_boxes=(), min_frac=0.40, pad=3):
     n, lab, st, _ = cv2.connectedComponentsWithStats(m)
     if n <= 1:
         return None
-    amax = int(st[1:, cv2.CC_STAT_AREA].max())
+    areas = [int(st[i, cv2.CC_STAT_AREA]) for i in range(1, n)]
+    amax = max(areas) if areas else 0
+    total = int(m.sum())
     keep = np.zeros_like(m)
-    for i in range(1, n):
-        area = int(st[i, cv2.CC_STAT_AREA])
-        hh = int(st[i, cv2.CC_STAT_HEIGHT])
-        ww = int(st[i, cv2.CC_STAT_WIDTH])
-        if area >= max(60, int(amax * min_frac)) and hh >= 8 and ww >= 3:
-            keep[lab == i] = 1
+
+    if total > 0 and amax >= 0.45 * total:
+        # ---- glyph solid hai: sabse bada blob hi glyph ----
+        for i in range(1, n):
+            area = int(st[i, cv2.CC_STAT_AREA])
+            hh = int(st[i, cv2.CC_STAT_HEIGHT])
+            ww = int(st[i, cv2.CC_STAT_WIDTH])
+            if area >= max(60, int(amax * min_frac)) and hh >= 8 and ww >= 3:
+                keep[lab == i] = 1
+    else:
+        # ---- glyph DOTTED / DASHED hai (image-11 type): dilate se dots jodo,
+        #      phir sabse bada COMPACT cluster chuno. Lambi dashed decorative
+        #      lines (aspect > 3.2 ya poore cell me faili) reject ho jati hain.
+        md = cv2.dilate(m, np.ones((5, 5), np.uint8))
+        n2, lab2, st2, _ = cv2.connectedComponentsWithStats(md)
+        hcell, wcell = m.shape
+        best_i, best_a = None, 0
+        for i in range(1, n2):
+            a = int(st2[i, cv2.CC_STAT_AREA])
+            ww = int(st2[i, cv2.CC_STAT_WIDTH])
+            hh = int(st2[i, cv2.CC_STAT_HEIGHT])
+            if hh < 10 or ww < 6:
+                continue
+            asp = ww / float(max(1, hh))
+            if asp < 0.20 or asp > 3.2:
+                continue
+            if ww > 0.90 * wcell or hh > 0.90 * hcell:
+                continue
+            if a > best_a:
+                best_i, best_a = i, a
+        if best_i is None:
+            # kuch compact nahi mila -> sabse bada raw component (purana tareeka)
+            for i in range(1, n):
+                area = int(st[i, cv2.CC_STAT_AREA])
+                hh = int(st[i, cv2.CC_STAT_HEIGHT])
+                ww = int(st[i, cv2.CC_STAT_WIDTH])
+                if area >= max(60, int(amax * min_frac)) and hh >= 8 and ww >= 3:
+                    keep[lab == i] = 1
+        else:
+            keep = ((lab2 == best_i).astype(np.uint8) & m)
     ys, xs = np.where(keep)
     if len(xs) < 40:
         return None
@@ -1267,7 +1310,9 @@ def choose_box(res):
     best_score = scores[best_local] if scores else 0.0
     if res.get('strong_match'):
         return boxes[best_local], 'match', best_score
-    return boxes[best_local], 'guess', best_score
+    # User ka rule: clue match na mile to 3 box me se koi bhi random — par sirf
+    # CAPTCHA ke andar (screen par random jagah kabhi nahi).
+    return random.choice(boxes), 'random', best_score
 
 
 def print_scores(res):
@@ -1969,9 +2014,27 @@ def find_captchas(gray, arr, words):
            if _clean(w['text']) in ('go', 'g0')
            or (_clean(w['text']).startswith('go') and len(_clean(w['text'])) <= 3)]
 
-    def _scan(cand_list):
+    def _band_score(w):
+        """CAPTCHA band ka background pale hota hai — isse sasta hint milta hai."""
+        try:
+            h_, w_ = max(1.0, w['h']), max(1.0, w['w'])
+            x0 = int(max(0, w['x'] - 1.5 * w_)); x1 = int(min(W, w['x'] + 2.5 * w_))
+            y0 = int(max(0, w['y'] - 1.0 * h_)); y1 = int(min(H, w['y'] + 5.0 * h_))
+            sub = arr[y0:y1, x0:x1].astype(np.int16)
+            r_, g_, b_ = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+            pale = float((((r_ > 228) & (g_ > 222) & (b_ < 232))).mean())
+        except Exception:
+            pale = 0.0
+        return pale + (0.5 if w['h'] >= 14 else 0.0)
+
+    def _scan(cand_list, budget=None):
+        t_end = None if budget is None else time.time() + budget
         out = []
         for c in cand_list:
+            # asli CAPTCHA 2ms me mil jata hai; page text 120ms khaata hai ->
+            # budget ke baad ruk jao warna GO late pad jata hai
+            if t_end is not None and out and time.time() > t_end:
+                break
             cells, strip = detect_strip(gray, c, arr=arr)
             if not cells or not (2 <= len(cells) <= 8):
                 continue
@@ -2013,10 +2076,14 @@ def find_captchas(gray, arr, words):
                         'target_idx': ti, 'score': score})
         return out
 
-    out = _scan(cands)
+    try:
+        cands = sorted(cands, key=lambda w: -_band_score(w))
+    except Exception:
+        pass
+    out = _scan(cands, budget=0.25)
     if not out and weak:
         # laal page-text se bhi kuch na bana -> ab soshe candidates try karo
-        out = _scan(weak)
+        out = _scan(weak, budget=0.25)
     out.sort(key=lambda d: -d['score'])
     # kamzor candidates (ad/banner jaisa) hata do — "wrong captcha" click na ho
     strong = [d for d in out if d['score'] >= 3]
@@ -2170,7 +2237,7 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
                 if pick is None or pick == res.get('target_idx'):
                     continue
                 box_no = res['box_idx'].index(pick) + 1
-                tag = 'match' if reason == 'match' else 'GUESS'
+                tag = 'match' if reason == 'match' else 'RANDOM'
                 _sc_all = ' '.join(f"{x:.2f}" for x in (res.get('scores') or []))
                 log_t(i, f"{C.GREEN}🟢 GO → Box{box_no} [{tag}] {sc:.2f}"
                         f"{'' if tag == 'match' else f'  scores: {_sc_all}'}{C.RESET}")
