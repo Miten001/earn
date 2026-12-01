@@ -53,14 +53,21 @@ aur shapes **patli colored lines** (blue/green/red) se bante hain.
 - 🧭 **Layout auto-detect** — "Click" cell, boxes aur "Go" khud pehchanta hai
 - 🔢 **3, 4, 5... boxes** — dividers se count hota hai; **aakhri (clue) box kabhi click nahi hota**
 - 🧩 **Clue box = sabse aakhri** — usme laal "Click" + ek shape hota hai; pehle 3 boxes me wahi
-  shape dhoondh ke click hota hai. Match dhundhla ho to bhi **sabse zyada score wala** box click
-  hota hai (random jagah par **kabhi nahi**)
+  shape dhoondh ke click hota hai. Clue match **na mile** to pehle 3 box me se **random** ek
+  click hota hai (screen par random jagah **kabhi nahi** — sirf CAPTCHA ke andar)
 - 🖍️ **Naya doodle type bhi** — 3 **doodle** boxes + "Click" cell jisme ek clue glyph (`X`, `$`,
   `+`, `2`, `\` ...) + alag **GO** box. Wahi glyph jis doodle box me hai, wahi click hota hai.
   Glyph ka **rang, dash, motai aur rotation alag** ho sakte hain — isliye matching
   **chamfer distance** se hoti hai (plain IoU nahi) + **hole-count** se `@`/`d`/`$` jaise
   round glyphs `X`/`+`/`\` jaise cross glyphs se alag pehchane jate hain.
-  Test: 8 screenshots (naya type 5 + purane 3) par **8/8 sahi box**, ~13 ms / CAPTCHA
+- 🔵 **Dotted / dashed glyph bhi** — doodle ke andar glyph aksar bindu-dash se banta hai
+  (jaise `h`, `e`, `3`). Pehle wo tukdon me toot jata tha; ab dots cluster karke poora glyph
+  banta hai, aur lambi dashed decorative lines (bahut patla aspect) reject hoti hain
+- 🪟 **Ek row me 2-3 window** — do window ke "Click" labels ek hi line par aane se pehle unhe
+  page-text samajh ke chhod diya jata tha (6 me se 3 hi milte the). Ab har label alag check
+  hota hai + scan par **250 ms budget** hai taaki GO late na pade
+  Test: 12 labelled screenshots par **11/12 sahi box** (ek me 0.48 vs 0.48 tie),
+  6 CAPTCHA detect ~260 ms, matching ~8 ms per CAPTCHA
 - ⏱️ **Timer slot padhta hai** — jahan bada blue **"9"** (countdown) dikhta hai, wahi
   jagah baad me **"GO"** ban jati hai. Tool digit aur "GO" me farq karta hai:
   digit = ruk jao, **"GO" = turant click**. Apna koi 11s timer nahi lagaya jata
