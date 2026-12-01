@@ -7,10 +7,18 @@ Naya CAPTCHA = 4 cells:
    cell 1..3  -> graph-paper boxes (yahin click karna hai)
    cell 4     -> CLUE cell: laal "Click" + target shape  (KABHI click nahi)
 
+Ab do tarah ke layout chalta hai:
+   A) purana  : 3 graph-paper box + clue cell (bada blue shape)
+   B) naya     : 3 DOODLE box + "Click" cell jisme ek clue glyph (X, $, +, 2 ...)
+                 + alag GO box  —  wahi glyph jis doodle box me hai, wo click karna hai
+                 (glyph ka rang / style / dash / rotation badal sakta hai)
+
 Kaam:
-   1. clue cell se shape nikalo
-   2. cell 1..3 me wahi shape (rotate hua ho sakta hai) dhoondho
-   3. clear match -> wahi box  |  match nahi mila -> 3 me se RANDOM box
+   1. clue cell se glyph nikalo (laal "Click" text blank karke)
+   2. box 1..3 me sabse bada doodle nikalo aur usko chamfer-distance se match karo
+      (+ hole-count: @, d, $ jaise round glyph alag pehchane jayein)
+   3. clear match -> wahi box  |  dhundhla -> SABSE ZYADA score wala box
+      (random box kabhi nahi — galat jagah click nahi)
    4. timer ke dauraan sirf search; "GO" dikhte hi USI FRAME me click
 
 Ye version asli Surf Bash CAPTCHA ke liye bana hai jisme:
@@ -63,8 +71,9 @@ CONFIG = {
     "min_confidence": 0.22,     # isse kam = "pata nahi" (log me warning)
     "min_wait": 0.0,            # 0 = apna koi timer nahi — "GO" dikhne par click
                                 # (site ka countdown slot_state() se padha jata hai)
-    "min_match": 0.32,          # best score isse kam -> koi box match nahi hua
-    "min_margin": 0.04,         # best - 2nd best isse kam -> ambiguous -> random
+    "min_match": 0.32,          # best score isse kam -> match kamzor (best box hi click hoga)
+    "glyph_weight": 0.65,       # naya clue-glyph (chamfer) score ka weight
+    "min_margin": 0.04,         # best - 2nd best isse kam -> dhundhla -> best guess
     "clicks": 1,                # ek cell par kitne clicks
     "go_timeout": 0.0,          # 0 = sirf 'Go' dikhne par click (timer ke baad)
     "blind_click": True,        # CAPTCHA detect na ho to seedha click (GO ka intezaar nahi)
@@ -978,15 +987,30 @@ def analyse(frame_rgb, region=None, words=None, go_required=True,
     target_missing = tsig is None
     variants = [] if target_missing else rotated_variants(tsig, 10)
 
-    scores, angs, sigs = [], [], []
+    # Naya (doodle) type: clue glyph ko chamfer-distance se match karte hain
+    clue_mask = glyph_extract(tcrop, blank_boxes=blanks)
+    clue_norm = glyph_norm(clue_mask) if clue_mask is not None else None
+    clue_holes = glyph_holes(clue_mask) if clue_mask is not None else 0
+
+    scores, angs, sigs, iou_scores, glyph_scores = [], [], [], [], []
     for i in box_idx:
         c = cells[i]
-        csig = shape_sig(bold_shape(arr[c[1]:c[3], c[0]:c[2]]))
+        ccrop = arr[c[1]:c[3], c[0]:c[2]]
+        csig = shape_sig(bold_shape(ccrop))
         if target_missing:
             s, ang = 0.0, 0
         else:
             s, ang = best_match(variants, csig)
-        scores.append(s); angs.append(ang); sigs.append(csig)
+        gs = 0.0
+        if clue_norm is not None:
+            try:
+                gs = glyph_score(clue_norm, clue_holes,
+                                 glyph_extract(ccrop))
+            except Exception:
+                gs = 0.0
+        iou_scores.append(s); glyph_scores.append(gs)
+        scores.append(_fuse(s, gs))
+        angs.append(ang); sigs.append(csig)
 
     # 'Go' / timer check — SIRF timer-slot se. Poori screen ka OCR word use nahi
     # karte warna ad ya countdown digit (9,8,7) bhi "Go" ban jata hai.
@@ -1008,6 +1032,7 @@ def analyse(frame_rgb, region=None, words=None, go_required=True,
     else:
         go_here = go_w is not None
 
+    target_missing = (tsig is None) and (clue_norm is None)
     best_local = int(np.argmax(scores))
     ordered = sorted(range(len(scores)), key=lambda i: -scores[i])
     second_score = scores[ordered[1]] if len(ordered) > 1 else 0.0
@@ -1022,6 +1047,8 @@ def analyse(frame_rgb, region=None, words=None, go_required=True,
         'cells': cells, 'strip': strip, 'target_idx': target_idx,
         'box_idx': box_idx, 'box_rel': [i - target_idx for i in box_idx],
         'scores': scores, 'angles': angs,
+        'iou_scores': iou_scores, 'glyph_scores': glyph_scores,
+        'clue_holes': clue_holes,
         'best_local': best_local, 'best_cell': cells[box_idx[best_local]],
         'best_score': scores[best_local],
         'target_sig': tsig, 'cell_sigs': sigs,
@@ -1093,11 +1120,143 @@ def save_debug(frame_rgb, res, tag=''):
     return fname
 
 
+def _fuse(iou_s, glyph_s):
+    """Purana grid-shape IoU + naya clue-glyph chamfer score ko milao."""
+    w = float(CONFIG.get('glyph_weight', 0.65))
+    if glyph_s is None or glyph_s <= 0.0:
+        return iou_s
+    return (1.0 - w) * iou_s + w * glyph_s
+
+
+# ==================== CLUE GLYPH MATCH (chamfer) ====================
+# Naya CAPTCHA type: 3 doodle cells + "Click" cell jisme ek clue glyph hota hai.
+# Clue cell ka glyph saaf hota hai; doodle cell me wahi glyph tirchha / dashed /
+# doosre rang me hota hai. Isliye plain IoU ki jagah "chamfer distance"
+# (stroke ka nazdeeki fasla) — style, dash aur thickness se kam farak padta hai.
+# Hole-count se round glyphs (@, d, $, R) cross glyphs (X, +, \) se alag hote hain.
+
+_GLYPH_SIZE = 48
+_GLYPH_ANGLES = tuple(range(-90, 91, 15))   # doodle kisi bhi angle par ghumaya ho sakta hai
+
+
+def _glyph_ink(sub):
+    """Ink = rangeen pixels (grid lines grey hote hain) ya bahut dark pixels."""
+    a = sub.astype(np.int16)
+    r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+    mx = np.maximum(np.maximum(r, g), b)
+    mn = np.minimum(np.minimum(r, g), b)
+    gray = 0.299 * r + 0.587 * g + 0.114 * b
+    m = (((mx - mn) > 45) | (gray < 110)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8))
+    # 1px ki dashed lines / grid noise OPEN se hat jati hain (glyph ki strokes moti)
+    return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+
+
+def glyph_extract(cell_rgb, blank_boxes=(), min_frac=0.40, pad=3):
+    """
+    Cell ka sabse bada glyph (doodle) nikalo.
+    Grid lines / chhote dots / decoration chhod dete hain (area < 40% of biggest).
+    blank_boxes cell ke ANDAR ke local (x1,y1,x2,y2) hain — jaise laal 'Click' text.
+    """
+    if cell_rgb is None or getattr(cell_rgb, 'size', 0) == 0:
+        return None
+    h, w = cell_rgb.shape[:2]
+    if h <= 2 * pad + 8 or w <= 2 * pad + 8:
+        return None
+    sub = cell_rgb[pad:h - pad, pad:w - pad]
+    m = _glyph_ink(sub)
+    for (bx1, by1, bx2, by2) in blank_boxes:
+        ax1 = int(max(0, bx1 - pad)); ay1 = int(max(0, by1 - pad))
+        ax2 = int(min(m.shape[1], bx2 - pad)); ay2 = int(min(m.shape[0], by2 - pad))
+        if ax2 > ax1 and ay2 > ay1:
+            m[ay1:ay2, ax1:ax2] = 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m)
+    if n <= 1:
+        return None
+    amax = int(st[1:, cv2.CC_STAT_AREA].max())
+    keep = np.zeros_like(m)
+    for i in range(1, n):
+        area = int(st[i, cv2.CC_STAT_AREA])
+        hh = int(st[i, cv2.CC_STAT_HEIGHT])
+        ww = int(st[i, cv2.CC_STAT_WIDTH])
+        if area >= max(60, int(amax * min_frac)) and hh >= 8 and ww >= 3:
+            keep[lab == i] = 1
+    ys, xs = np.where(keep)
+    if len(xs) < 40:
+        return None
+    return keep[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+def glyph_norm(m, size=_GLYPH_SIZE, padn=5):
+    """Glyph ko size x size me center karke fit karo (aspect same rakho)."""
+    h, w = m.shape
+    s = (size - 2 * padn) / float(max(h, w))
+    r = cv2.resize(m.astype(np.float32),
+                   (max(1, int(round(w * s))), max(1, int(round(h * s)))),
+                   interpolation=cv2.INTER_AREA)
+    out = np.zeros((size, size), np.float32)
+    oy = (size - r.shape[0]) // 2
+    ox = (size - r.shape[1]) // 2
+    out[oy:oy + r.shape[0], ox:ox + r.shape[1]] = r
+    return (out > 0.35).astype(np.float32)
+
+
+def glyph_holes(m):
+    """Bandi loops (@, d, $, R) — round glyphs ko cross glyphs se alag karta hai."""
+    cnts, hier = cv2.findContours((m > 0).astype(np.uint8),
+                                  cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    n = 0
+    if hier is not None:
+        for i in range(len(cnts)):
+            if hier[0][i][3] != -1 and cv2.contourArea(cnts[i]) >= 25:
+                n += 1
+    return n
+
+
+def _glyph_rot(m, ang):
+    if not ang:
+        return m
+    M = cv2.getRotationMatrix2D((m.shape[1] / 2.0, m.shape[0] / 2.0), ang, 1.0)
+    return (cv2.warpAffine(m, M, (m.shape[1], m.shape[0]),
+                           flags=cv2.INTER_NEAREST) > 0.5).astype(np.float32)
+
+
+def glyph_chamfer(a, b):
+    """Symmetric chamfer distance (kam = milta-julta)."""
+    da = cv2.distanceTransform((1 - a).astype(np.uint8), cv2.DIST_L2, 3)
+    db = cv2.distanceTransform((1 - b).astype(np.uint8), cv2.DIST_L2, 3)
+    d1 = float(da[b > 0].mean()) if (b > 0).any() else 99.0
+    d2 = float(db[a > 0].mean()) if (a > 0).any() else 99.0
+    return 0.5 * (d1 + d2)
+
+
+def glyph_similarity(a, b, angles=_GLYPH_ANGLES):
+    """0..1 — best rotation par chamfer similarity."""
+    best = 99.0
+    for ang in angles:
+        best = min(best, glyph_chamfer(a, _glyph_rot(b, ang)))
+        if best <= 0.4:
+            break
+    return 1.0 / (1.0 + best)
+
+
+def glyph_score(clue_norm, clue_holes, cand_mask):
+    """Ek candidate glyph ka score (0..1)."""
+    if cand_mask is None:
+        return 0.0
+    sim = glyph_similarity(clue_norm, glyph_norm(cand_mask))
+    dh = abs(clue_holes - glyph_holes(cand_mask))
+    hole_bonus = 1.0 if dh == 0 else (0.55 if dh == 1 else 0.15)
+    return 0.72 * sim + 0.28 * hole_bonus
+
+
+
 def choose_box(res):
     """
     Kaunsa box click karna hai:
-      - clue ka strong match mila -> wahi box
-      - match dhundhla/koi nahi -> 3 boxes me se RANDOM ek
+      - clue ka strong match mila -> wahi box  ('match')
+      - match dhundhla -> phir bhi SABSE ZYADA score wala box  ('guess')
+        (random box kabhi nahi — galat jagah click nahi karna)
     Return: (cell_index, reason, score)
     """
     scores = res.get('scores') or []
@@ -1108,7 +1267,7 @@ def choose_box(res):
     best_score = scores[best_local] if scores else 0.0
     if res.get('strong_match'):
         return boxes[best_local], 'match', best_score
-    return random.choice(boxes), 'random', best_score
+    return boxes[best_local], 'guess', best_score
 
 
 def print_scores(res):
@@ -1116,6 +1275,10 @@ def print_scores(res):
     parts = [f"{n}={s:.2f}" for n, s in zip(names, res['scores'])]
     log(f"🔍 {len(res['scores'])} boxes: " + '  '.join(parts) +
         f"  → best {names[res['best_local']]} ({res['best_score']:.2f})")
+    g = res.get('glyph_scores') or []
+    if any(g):
+        log("   clue glyph: " + '  '.join(f"{n}={v:.2f}" for n, v in zip(names, g))
+            + f"  (clue holes={res.get('clue_holes')})")
     if res['best_score'] < CONFIG['min_confidence']:
         log(f"{C.YELLOW}⚠️  Confidence kam hai — shayad sahi box na ho{C.RESET}")
 
@@ -2007,7 +2170,7 @@ def run_multi(screen, region=None, dry_run=False, debug=False, go_required=True)
                 if pick is None or pick == res.get('target_idx'):
                     continue
                 box_no = res['box_idx'].index(pick) + 1
-                tag = 'match' if reason == 'match' else 'RANDOM'
+                tag = 'match' if reason == 'match' else 'GUESS'
                 _sc_all = ' '.join(f"{x:.2f}" for x in (res.get('scores') or []))
                 log_t(i, f"{C.GREEN}🟢 GO → Box{box_no} [{tag}] {sc:.2f}"
                         f"{'' if tag == 'match' else f'  scores: {_sc_all}'}{C.RESET}")
@@ -2534,6 +2697,68 @@ def doctor(screen, seconds=10.0):
         print('report save fail:', e)
 
 
+def check_image(path):
+    """
+    Screenshot par offline test — kuch click nahi hota.
+    Har CAPTCHA ke liye batata hai: cells, clue cell, har box ka score, chuna hua box.
+    Saath me check_<naam>.png bhi bachata hai (hari = chuna hua box, magenta = clue cell).
+    """
+    if not os.path.exists(path):
+        print(f"{C.RED}❌ file nahi mili: {path}{C.RESET}")
+        return
+    arr = np.array(Image.open(path).convert('RGB'))
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    words = []
+    try:
+        words = locate_words(Image.fromarray(arr))
+    except Exception:
+        words = []
+    found = find_captchas(gray, arr, words)
+    print(f"\n{C.BOLD}🖼️  {os.path.basename(path)}  ({arr.shape[1]}x{arr.shape[0]}){C.RESET}")
+    print(f"   OCR words: {len(words)}   CAPTCHA mile: {len(found)}")
+    if not found:
+        print(f"{C.YELLOW}   koi CAPTCHA nahi mila — layout alag lag raha hai{C.RESET}")
+        return
+
+    annot = arr.copy()
+    for k, f in enumerate(found):
+        tr = {'click': f['click'], 'strip': f['strip']}
+        reg = _target_region(tr, (arr.shape[1], arr.shape[0]))
+        cw = dict(tr['click'])
+        cw['x'] -= reg[0]; cw['y'] -= reg[1]
+        t0 = time.time()
+        res = analyse(arr, region=reg, click_word=cw, check_go=False, go_required=False)
+        dt = (time.time() - t0) * 1000.0
+        if res.get('status') != 'ok':
+            print(f"   CAPTCHA {k+1}: status={res.get('status')} (skip)")
+            continue
+        cells = res['cells']
+        pick, reason, sc = choose_box(res)
+        print(f"   CAPTCHA {k+1}: cells={len(cells)} clue=cell{res['target_idx']}  "
+              f"glyph={['%.2f' % v for v in (res.get('glyph_scores') or [])]}  "
+              f"fused={['%.2f' % v for v in res['scores']]}")
+        print(f"      → box cell{pick} [{reason}] score={sc:.2f}  ({dt:.0f} ms)"
+              + ("" if reason == 'match' else f"  {C.YELLOW}(pakka nahi){C.RESET}"))
+
+        def _gbox(b, col, th=2):
+            cv2.rectangle(annot, (int(b[0]) + reg[0], int(b[1]) + reg[1]),
+                          (int(b[2]) + reg[0], int(b[3]) + reg[1]), col, th)
+
+        s = f['strip']
+        cv2.rectangle(annot, (int(s[0]), int(s[1])), (int(s[2]), int(s[3])), (0, 0, 255), 1)
+        for i, c in enumerate(cells):
+            _gbox(c, (255, 0, 255) if i == res['target_idx'] else (0, 140, 0), 1)
+        if pick is not None:
+            _gbox(cells[pick], (0, 255, 0), 3)
+
+    out = 'check_' + os.path.splitext(os.path.basename(path))[0] + '.png'
+    try:
+        Image.fromarray(annot).save(out)
+        print(f"\n{C.GREEN}📄 {out} bach gaya — hari = chuna hua box, magenta = clue cell{C.RESET}")
+    except Exception:
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="Surf-Bash CAPTCHA clicker (shape matching)")
     ap.add_argument('--region', help='x,y,w,h (logical coords)')
@@ -2556,7 +2781,7 @@ def main():
     ap.add_argument('--wait', type=float, default=CONFIG['min_wait'],
                     help='CAPTCHA dikhne ke baad itne second click nahi (default 11, 0 = off)')
     ap.add_argument('--min-match', type=float, default=CONFIG['min_match'],
-                    help='itne score se kam = clue match nahi (random click)')
+                    help='itne score se kam = clue match kamzor (phir bhi best box click hoga)')
     ap.add_argument('--clicks', type=int, default=1,
                     help='ek box par kitne clicks (1-3, default 1)')
     ap.add_argument('--calibrate', action='store_true',
@@ -2564,6 +2789,8 @@ def main():
     ap.add_argument('--click-test', action='store_true',
                     help='clicks kaam kar rahe hain ya nahi — safe test')
     ap.add_argument('--interval', type=float, default=CONFIG['scan_interval'])
+    ap.add_argument('--check', metavar='PNG',
+                    help='screenshot par offline test (kuch click nahi) — scores + annotated PNG')
     ap.add_argument('--doctor', action='store_true',
                     help='self-diagnosis: kya detect ho raha hai (kuch click nahi), report banao')
     ap.add_argument('--doctor-seconds', type=float, default=10.0,
@@ -2590,6 +2817,11 @@ def main():
         return
 
     try:
+        if args.check:
+            ensure_deps()          # OCR optional hai — geometry fallback chalta hai
+            check_image(args.check)
+            return
+
         ensure_deps()
         ensure_tesseract()
         print(f"\n{C.BOLD}🎯 Surf-Bash CAPTCHA Clicker v2 (shape matching){C.RESET}")

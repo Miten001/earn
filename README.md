@@ -53,7 +53,14 @@ aur shapes **patli colored lines** (blue/green/red) se bante hain.
 - 🧭 **Layout auto-detect** — "Click" cell, boxes aur "Go" khud pehchanta hai
 - 🔢 **3, 4, 5... boxes** — dividers se count hota hai; **aakhri (clue) box kabhi click nahi hota**
 - 🧩 **Clue box = sabse aakhri** — usme laal "Click" + ek shape hota hai; pehle 3 boxes me wahi
-  shape dhoondh ke click hota hai. Shape **match na mile to 3 me se koi ek random** box click hota hai
+  shape dhoondh ke click hota hai. Match dhundhla ho to bhi **sabse zyada score wala** box click
+  hota hai (random jagah par **kabhi nahi**)
+- 🖍️ **Naya doodle type bhi** — 3 **doodle** boxes + "Click" cell jisme ek clue glyph (`X`, `$`,
+  `+`, `2`, `\` ...) + alag **GO** box. Wahi glyph jis doodle box me hai, wahi click hota hai.
+  Glyph ka **rang, dash, motai aur rotation alag** ho sakte hain — isliye matching
+  **chamfer distance** se hoti hai (plain IoU nahi) + **hole-count** se `@`/`d`/`$` jaise
+  round glyphs `X`/`+`/`\` jaise cross glyphs se alag pehchane jate hain.
+  Test: 8 screenshots (naya type 5 + purane 3) par **8/8 sahi box**, ~13 ms / CAPTCHA
 - ⏱️ **Timer slot padhta hai** — jahan bada blue **"9"** (countdown) dikhta hai, wahi
   jagah baad me **"GO"** ban jati hai. Tool digit aur "GO" me farq karta hai:
   digit = ruk jao, **"GO" = turant click**. Apna koi 11s timer nahi lagaya jata
