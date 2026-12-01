@@ -65,9 +65,15 @@ aur shapes **patli colored lines** (blue/green/red) se bante hain.
   banta hai, aur lambi dashed decorative lines (bahut patla aspect) reject hoti hain
 - 🪟 **Ek row me 2-3 window** — do window ke "Click" labels ek hi line par aane se pehle unhe
   page-text samajh ke chhod diya jata tha (6 me se 3 hi milte the). Ab har label alag check
-  hota hai + scan par **250 ms budget** hai taaki GO late na pade
-  Test: 12 labelled screenshots par **11/12 sahi box** (ek me 0.48 vs 0.48 tie),
-  6 CAPTCHA detect ~260 ms, matching ~8 ms per CAPTCHA
+  hota hai.
+- ⚡ **Scan me 1-42 ms** (pehle page ke text par 250-1700 ms jaate the): page-text wale
+  candidates par `detect_strip` **fast mode** (sirf 2 threshold, fallback skip) chalta hai,
+  aur candidates **chunk** me (8-8) scan hote hain — har call chhoti, kuch hi call me poora
+  screen cover. Kuch na mile to 10 s me ek baar **poora** (dheema, pakka) scan hota hai.
+- 🔍 **Zoom ke saath bhi** — 70% / 85% / 100% / 115% / 130% par test: dono screenshots me
+  **har zoom par 6/6 aur 8/8 CAPTCHA** detect, matching sahi (sirf 130% par ek window me
+  box index ek se shift hota hai)
+  Test: 12 labelled screenshots par **12/12 sahi box**, matching ~11-15 ms per CAPTCHA
 - ⏱️ **Timer slot padhta hai** — jahan bada blue **"9"** (countdown) dikhta hai, wahi
   jagah baad me **"GO"** ban jati hai. Tool digit aur "GO" me farq karta hai:
   digit = ruk jao, **"GO" = turant click**. Apna koi 11s timer nahi lagaya jata
